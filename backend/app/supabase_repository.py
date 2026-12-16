@@ -41,6 +41,13 @@ def _summary(row: dict[str, Any]) -> dict[str, Any]:
         "updated_at": row["updated_at"],
         "documents_count": document_count,
         "results_count": result_count,
+        "court": row.get("court"),
+        "case_number": row.get("case_number"),
+        "parties": row.get("parties") or [],
+        "jurisdiction": row.get("jurisdiction"),
+        "filing_date": row.get("filing_date"),
+        "case_stage": row.get("case_stage"),
+        "external_references": row.get("external_references") or [],
     }
 
 
@@ -84,7 +91,7 @@ async def list_cases(principal: Principal) -> list[dict[str, Any]]:
     rows = await supabase_gateway.select(
         "cases",
         {
-            "select": "id,title,facts,created_at,updated_at,documents(count),verification_results(count)",
+            "select": "id,title,facts,court,case_number,parties,jurisdiction,filing_date,case_stage,external_references,created_at,updated_at,documents(count),verification_results(count)",
             "order": "updated_at.desc",
         },
         token,
@@ -99,6 +106,7 @@ async def create_case(payload: CaseCreate, principal: Principal) -> dict[str, An
             "owner_id": principal.user_id,
             "title": payload.title,
             "facts": payload.facts,
+            **payload.model_dump(mode="json", exclude={"title", "facts"}),
         },
         _access_token(principal),
     )
@@ -113,7 +121,7 @@ async def get_case(case_id: str, principal: Principal) -> dict[str, Any]:
     cases = await supabase_gateway.select(
         "cases",
         {
-            "select": "id,title,facts,created_at,updated_at",
+            "select": "id,title,facts,court,case_number,parties,jurisdiction,filing_date,case_stage,external_references,created_at,updated_at",
             "id": f"eq.{case_id}",
             "limit": "1",
         },
@@ -163,7 +171,7 @@ async def get_case(case_id: str, principal: Principal) -> dict[str, Any]:
 
 async def update_case(case_id: str, payload: CaseUpdate, principal: Principal) -> dict[str, Any]:
     case_id = _valid_case_id(case_id)
-    fields = payload.model_dump(exclude_unset=True)
+    fields = payload.model_dump(mode="json", exclude_unset=True)
     fields["updated_at"] = datetime.now(UTC).isoformat()
     rows = await supabase_gateway.update("cases", {"id": f"eq.{case_id}"}, fields, _access_token(principal))
     if not rows:
@@ -182,6 +190,11 @@ async def delete_case(case_id: str, principal: Principal) -> dict[str, Any]:
         },
         token,
     )
+    evidence = await supabase_gateway.select(
+        "evidence",
+        {"select": "storage_path", "case_id": f"eq.{case_id}"},
+        token,
+    )
     deleted = await supabase_gateway.delete("cases", {"id": f"eq.{case_id}"}, token)
     if not deleted:
         raise HTTPException(status_code=404, detail="Case not found.")
@@ -191,6 +204,7 @@ async def delete_case(case_id: str, principal: Principal) -> dict[str, Any]:
         for path in (document.get("storage_path"), document.get("extracted_text_path"))
         if path
     ]
+    object_paths.extend(path for item in evidence if (path := item.get("storage_path")))
     cleanup_pending = False
     try:
         await supabase_gateway.remove_objects(object_paths, token)

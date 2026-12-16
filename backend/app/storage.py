@@ -15,6 +15,11 @@ _EMPTY_STORE: dict[str, list[dict[str, Any]]] = {
     "cases": [],
     "documents": [],
     "verification_results": [],
+    "timeline_events": [],
+    "timeline_revisions": [],
+    "evidence": [],
+    "evidence_custody_events": [],
+    "evidence_reviews": [],
 }
 
 
@@ -45,8 +50,12 @@ def read_store() -> dict[str, list[dict[str, Any]]]:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as error:
             raise RuntimeError("The local data file could not be read safely.") from error
-        if not isinstance(data, dict) or any(not isinstance(data.get(key), list) for key in _EMPTY_STORE):
+        if not isinstance(data, dict):
             raise RuntimeError("The local data file has an invalid structure.")
+        for key in _EMPTY_STORE:
+            data.setdefault(key, [])
+            if not isinstance(data[key], list):
+                raise RuntimeError("The local data file has an invalid structure.")
         return data
 
 

@@ -17,11 +17,12 @@ def _client() -> httpx.AsyncClient:
     return httpx.AsyncClient(timeout=timeout, transport=_transport)
 
 
-def _headers(access_token: str, content_type: str | None = None) -> dict[str, str]:
+def _headers(access_token: str | None, content_type: str | None = None) -> dict[str, str]:
     headers = {
         "apikey": config.SUPABASE_PUBLISHABLE_KEY,
-        "Authorization": f"Bearer {access_token}",
     }
+    if access_token:
+        headers["Authorization"] = f"Bearer {access_token}"
     if content_type:
         headers["Content-Type"] = content_type
     return headers
@@ -31,8 +32,9 @@ def _raise_for_response(response: httpx.Response) -> None:
     if response.is_success:
         return
     status_code = response.status_code
-    if status_code in {401, 403, 404, 409, 413, 422}:
+    if status_code in {400, 401, 403, 404, 409, 413, 422}:
         messages = {
+            400: "Supabase rejected this request. Check that all database migrations are applied and submitted fields are valid.",
             401: "Supabase rejected this session. Sign in again.",
             403: "Supabase denied this action. Check case ownership and row-level security policies.",
             404: "The requested Supabase resource was not found.",
@@ -47,7 +49,7 @@ def _raise_for_response(response: httpx.Response) -> None:
 async def request_json(
     method: str,
     path: str,
-    access_token: str,
+    access_token: str | None,
     *,
     params: dict[str, str] | None = None,
     payload: Any = None,
@@ -172,6 +174,23 @@ async def rpc(function: str, payload: dict[str, Any], access_token: str) -> Any:
         access_token,
         payload=payload,
     )
+
+
+async def consume_public_research_quota(subject_hash: str, reserved_cost_usd: float, daily_budget_usd: float) -> bool:
+    """Call the narrowly scoped, database-enforced anonymous research quota RPC."""
+    result = await request_json(
+        "POST",
+        "/rest/v1/rpc/consume_public_research_quota",
+        None,
+        payload={
+            "p_subject_hash": subject_hash,
+            "p_reserved_cost_usd": reserved_cost_usd,
+            "p_daily_budget_usd": daily_budget_usd,
+        },
+    )
+    if not isinstance(result, bool):
+        raise HTTPException(status_code=502, detail="Supabase returned an invalid public research quota response.")
+    return result
 
 
 async def upload_object(path: str, content: bytes, content_type: str, access_token: str) -> None:

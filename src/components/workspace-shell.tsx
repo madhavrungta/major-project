@@ -89,6 +89,7 @@ export function WorkspaceHeader({ access }: { access: WorkspaceAccess }) {
           <span aria-hidden="true" />{access.connected ? `Supabase connected${access.email ? ` · ${access.email}` : ""}` : !access.health ? access.error ? "Workspace unavailable" : "Checking workspace" : mode === "supabase" ? "Supabase · awaiting case check" : "Local workspace"}
         </span>
         {mode === "supabase" && <button className="signout-button" type="button" onClick={() => void signOut()}>Sign out</button>}
+        <Link className="docs-link" href="/research">Public research</Link>
         <a className="docs-link" href="http://localhost:8000/docs" target="_blank" rel="noreferrer">API docs</a>
       </div>
     </header>

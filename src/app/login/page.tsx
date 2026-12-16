@@ -5,7 +5,7 @@ import { Suspense } from "react";
 import { FormEvent, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 
-import { createSupabaseBrowserClient, hasSupabaseConfig } from "@/lib/supabase/client";
+import { createSupabaseBrowserClient, isSupabaseAuthEnabled, isLocalDevelopmentMode } from "@/lib/supabase/client";
 
 export default function LoginPage() {
   return (
@@ -22,7 +22,8 @@ function LoginContent() {
   const [working, setWorking] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
-  const configured = hasSupabaseConfig();
+  const configured = isSupabaseAuthEnabled();
+  const localDevelopment = isLocalDevelopmentMode();
   const requestedPath = searchParams.get("next");
   const destination = requestedPath?.startsWith("/") && !requestedPath.startsWith("//") ? requestedPath : "/";
 
@@ -47,10 +48,12 @@ function LoginContent() {
     const client = createSupabaseBrowserClient();
     try {
       if (signUp) {
+        const callbackUrl = new URL("/auth/callback", window.location.origin);
+        if (destination !== "/") callbackUrl.searchParams.set("next", destination);
         const { data, error: authError } = await client.auth.signUp({
           email,
           password,
-          options: { emailRedirectTo: `${window.location.origin}/auth/callback` },
+          options: { emailRedirectTo: callbackUrl.toString() },
         });
         if (authError) throw authError;
         if (data.session) router.replace(destination);
@@ -71,14 +74,17 @@ function LoginContent() {
     <main className="auth-page">
       <header className="topbar auth-topbar">
         <Link className="brand" href="/"><span className="brand-mark">P</span><span>ProofTrail</span></Link>
-        <Link className="docs-link" href="/">Back to workspace</Link>
+        <div className="topbar-meta"><Link className="docs-link" href="/research">Public research</Link><Link className="docs-link" href="/">Back to workspace</Link></div>
       </header>
       <section className="auth-panel">
         <p className="eyebrow">PROOFTRAIL ACCOUNT</p>
         <h1>{signUp ? "Create your account." : "Welcome back."}</h1>
         <p className="auth-copy">Sign in to keep your cases and source documents private to your account.</p>
         {!configured ? (
-          <div className="alert" role="alert"><strong>Supabase is not configured.</strong><span>Set the public URL and publishable key in `.env` to enable account access.</span></div>
+          <div className="alert" role="status">
+            <strong>{localDevelopment ? "Account sign-in is disabled in local-development mode." : "Supabase is not configured."}</strong>
+            <span>{localDevelopment ? "Local cases use this machine's storage and do not need Supabase authentication." : "Set the public URL and publishable key in `.env` to enable account access."}</span>
+          </div>
         ) : (
           <form className="auth-form" onSubmit={submit}>
             <label htmlFor="email">Email</label>

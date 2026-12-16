@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -16,6 +16,13 @@ VerificationStatus = Literal[
 class CaseCreate(BaseModel):
     title: str = Field(min_length=2, max_length=160)
     facts: str = Field(default="", max_length=10_000)
+    court: str | None = Field(default=None, max_length=200)
+    case_number: str | None = Field(default=None, max_length=120)
+    parties: list[str] = Field(default_factory=list, max_length=20)
+    jurisdiction: str | None = Field(default=None, max_length=200)
+    filing_date: date | None = None
+    case_stage: str | None = Field(default=None, max_length=200)
+    external_references: list[str] = Field(default_factory=list, max_length=20)
 
     @field_validator("title")
     @classmethod
@@ -34,6 +41,13 @@ class CaseCreate(BaseModel):
 class CaseUpdate(BaseModel):
     title: str | None = Field(default=None, min_length=2, max_length=160)
     facts: str | None = Field(default=None, max_length=10_000)
+    court: str | None = Field(default=None, max_length=200)
+    case_number: str | None = Field(default=None, max_length=120)
+    parties: list[str] | None = Field(default=None, max_length=20)
+    jurisdiction: str | None = Field(default=None, max_length=200)
+    filing_date: date | None = None
+    case_stage: str | None = Field(default=None, max_length=200)
+    external_references: list[str] | None = Field(default=None, max_length=20)
 
     @field_validator("title")
     @classmethod
@@ -58,6 +72,9 @@ class CaseUpdate(BaseModel):
             raise ValueError("Case title cannot be null.")
         if "facts" in self.model_fields_set and self.facts is None:
             raise ValueError("Case facts cannot be null.")
+        for field in ("parties", "external_references"):
+            if field in self.model_fields_set and getattr(self, field) is None:
+                raise ValueError(f"Case {field.replace('_', ' ')} cannot be null.")
         return self
 
 
@@ -69,6 +86,13 @@ class CaseSummary(BaseModel):
     updated_at: datetime
     documents_count: int
     results_count: int
+    court: str | None = None
+    case_number: str | None = None
+    parties: list[str] = Field(default_factory=list)
+    jurisdiction: str | None = None
+    filing_date: date | None = None
+    case_stage: str | None = None
+    external_references: list[str] = Field(default_factory=list)
 
 
 class DocumentSummary(BaseModel):
@@ -262,3 +286,173 @@ class ModelRunSummary(BaseModel):
     estimated_cost_usd: float | None = None
     used_fallback: bool
     created_at: datetime
+
+
+class TimelineEventCreate(BaseModel):
+    event_date: date
+    title: str = Field(min_length=2, max_length=200)
+    description: str = Field(default="", max_length=10_000)
+    source_type: Literal["manual", "official", "provider"] = "manual"
+    source_url: str | None = Field(default=None, max_length=2000)
+    source_label: str | None = Field(default=None, max_length=300)
+    reminder_at: datetime | None = None
+
+    @field_validator("title")
+    @classmethod
+    def normalize_timeline_title(cls, value: str) -> str:
+        normalized = value.strip()
+        if len(normalized) < 2:
+            raise ValueError("Timeline event title must contain at least two non-space characters.")
+        return normalized
+
+    @field_validator("source_url", "source_label")
+    @classmethod
+    def normalize_optional_source_field(cls, value: str | None) -> str | None:
+        normalized = value.strip() if value else None
+        return normalized or None
+
+    @model_validator(mode="after")
+    def require_provenance(self) -> "TimelineEventCreate":
+        if self.source_type != "manual" and not self.source_url:
+            raise ValueError("External timeline events need a source URL.")
+        return self
+
+
+class TimelineEventUpdate(BaseModel):
+    event_date: date | None = None
+    title: str | None = Field(default=None, min_length=2, max_length=200)
+    description: str | None = Field(default=None, max_length=10_000)
+    source_type: Literal["manual", "official", "provider"] | None = None
+    source_url: str | None = Field(default=None, max_length=2000)
+    source_label: str | None = Field(default=None, max_length=300)
+    reminder_at: datetime | None = None
+    reminder_completed_at: datetime | None = None
+
+    @field_validator("title")
+    @classmethod
+    def normalize_optional_timeline_title(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = value.strip()
+        if len(normalized) < 2:
+            raise ValueError("Timeline event title must contain at least two non-space characters.")
+        return normalized
+
+    @field_validator("source_url", "source_label")
+    @classmethod
+    def normalize_optional_update_source_field(cls, value: str | None) -> str | None:
+        normalized = value.strip() if value else None
+        return normalized or None
+
+    @model_validator(mode="after")
+    def check_partial_provenance(self) -> "TimelineEventUpdate":
+        if "source_type" in self.model_fields_set and self.source_type is None:
+            raise ValueError("Timeline source type cannot be null.")
+        if "source_type" in self.model_fields_set and self.source_type != "manual" and "source_url" in self.model_fields_set and not self.source_url:
+            raise ValueError("External timeline events need a source URL.")
+        return self
+
+
+class TimelineEvent(BaseModel):
+    id: str
+    case_id: str
+    event_date: date
+    title: str
+    description: str
+    source_type: Literal["manual", "official", "provider"]
+    source_url: str | None
+    source_label: str | None
+    observed_at: datetime
+    reminder_at: datetime | None
+    reminder_completed_at: datetime | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class EvidenceSummary(BaseModel):
+    id: str
+    case_id: str
+    original_filename: str
+    media_type: str
+    file_size: int
+    sha256: str
+    metadata: dict[str, object] = Field(default_factory=dict)
+    extraction_status: Literal["not_supported", "pending", "extracted", "failed"]
+    extracted_text: str | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class EvidenceProcessRequest(BaseModel):
+    consent_to_external_processing: bool = False
+
+
+class EvidenceContextReviewRequest(BaseModel):
+    consent_to_external_processing: bool = False
+    question: str | None = Field(default=None, max_length=3000)
+
+
+class EvidenceContextReview(BaseModel):
+    summary: str
+    summary_source_ids: list[str] = Field(default_factory=list)
+    matched_details: list[dict[str, object]] = Field(default_factory=list)
+    conflicting_or_unclear_details: list[dict[str, object]] = Field(default_factory=list)
+    missing_context: list[str] = Field(default_factory=list)
+    next_steps: list[str] = Field(default_factory=list)
+    source_passages: list[ResearchPassage] = Field(default_factory=list)
+    limitations: list[str] = Field(default_factory=list)
+    provider: str
+    model: str
+    prompt_version: str
+
+
+class EvidenceCustodyEvent(BaseModel):
+    id: str
+    evidence_id: str
+    action: Literal["uploaded", "extracted", "reviewed", "downloaded", "exported"]
+    detail: dict[str, object] = Field(default_factory=dict)
+    occurred_at: datetime
+
+
+class PublicConversationTurn(BaseModel):
+    role: Literal["user", "assistant"]
+    text: str = Field(min_length=1, max_length=1000)
+
+
+class PublicResearchRequest(BaseModel):
+    question: str = Field(min_length=8, max_length=3000)
+    conversation: list[PublicConversationTurn] = Field(default_factory=list, max_length=4)
+
+    @field_validator("question")
+    @classmethod
+    def normalize_question(cls, value: str) -> str:
+        normalized = value.strip()
+        if len(normalized) < 8:
+            raise ValueError("Enter a research question with at least eight characters.")
+        return normalized
+
+
+class PublicResearchCitation(BaseModel):
+    source_id: str
+    title: str
+    reference: str
+    excerpt: str
+    source_url: str
+
+
+class PublicResearchFinding(BaseModel):
+    text: str
+    citations: list[PublicResearchCitation] = Field(default_factory=list)
+
+
+class PublicResearchResponse(BaseModel):
+    available: bool
+    query: str
+    findings: list[PublicResearchFinding] = Field(default_factory=list)
+    limitations: list[str] = Field(default_factory=list)
+    provider: str | None = None
+    model: str | None = None
+    daily_limit: int = 10
+    remaining_today: int | None = None
+    reserved_cost_usd: float | None = None
+    message: str

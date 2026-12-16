@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+from pathlib import Path
 from dataclasses import dataclass
 from typing import Any
 
@@ -61,9 +62,10 @@ def _cost_estimate(input_tokens: int | None, output_tokens: int | None) -> float
     return round(input_tokens * input_rate / 1000 + output_tokens * output_rate / 1000, 6)
 
 
-async def _post(settings: ProviderSettings, endpoint: str, payload: dict[str, object]) -> dict[str, Any]:
+async def _post(settings: ProviderSettings, endpoint: str, payload: dict[str, object], *, max_attempts: int = 3) -> dict[str, Any]:
     last_error = "The configured model provider could not complete the request."
-    for attempt in range(3):
+    max_attempts = max(1, min(max_attempts, 3))
+    for attempt in range(max_attempts):
         try:
             async with httpx.AsyncClient(
                 timeout=config.LLM_TIMEOUT_SECONDS,
@@ -80,13 +82,13 @@ async def _post(settings: ProviderSettings, endpoint: str, payload: dict[str, ob
                 )
         except httpx.TimeoutException as error:
             last_error = "The configured model provider timed out."
-            if attempt < 2:
+            if attempt < max_attempts - 1:
                 await asyncio.sleep(0.2 * (attempt + 1))
                 continue
             raise LLMProviderError(last_error) from error
         except httpx.RequestError as error:
             last_error = "The configured model provider could not be reached."
-            if attempt < 2:
+            if attempt < max_attempts - 1:
                 await asyncio.sleep(0.2 * (attempt + 1))
                 continue
             raise LLMProviderError(last_error) from error
@@ -153,7 +155,14 @@ def embedding_cost_estimate(input_tokens: int | None) -> float | None:
     return _cost_estimate(input_tokens, 0) if input_tokens is not None else None
 
 
-async def chat_json(system_prompt: str, user_prompt: str) -> ChatResult:
+async def chat_json(
+    system_prompt: str,
+    user_prompt: str,
+    *,
+    max_output_tokens: int | None = None,
+    allow_fallback: bool = True,
+    max_attempts: int = 3,
+) -> ChatResult:
     if not config.llm_configured():
         raise LLMProviderError("Configure an LLM base URL, API key, and model in the backend environment first.")
     settings = _primary()
@@ -166,16 +175,18 @@ async def chat_json(system_prompt: str, user_prompt: str) -> ChatResult:
             {"role": "user", "content": user_prompt},
         ],
     }
+    if max_output_tokens is not None:
+        payload["max_tokens"] = max(1, min(max_output_tokens, 2000))
     used_fallback = False
     try:
-        response = await _post(settings, "chat/completions", payload)
+        response = await _post(settings, "chat/completions", payload, max_attempts=max_attempts)
     except LLMProviderError:
         fallback = _fallback()
-        if fallback is None:
+        if fallback is None or not allow_fallback:
             raise
         settings = fallback
         payload["model"] = settings.model
-        response = await _post(settings, "chat/completions", payload)
+        response = await _post(settings, "chat/completions", payload, max_attempts=max_attempts)
         used_fallback = True
     input_tokens, output_tokens = _usage(response)
     return ChatResult(
@@ -215,3 +226,32 @@ async def embed_texts(texts: list[str]) -> tuple[list[list[float]], int | None]:
         raise LLMProviderError("The configured provider returned malformed embeddings.") from error
     input_tokens = _embedding_tokens(result)
     return vectors, input_tokens
+
+
+async def transcribe_audio(filename: str, content: bytes, media_type: str) -> tuple[str, str, str]:
+    """Send audio only after the caller has obtained explicit user consent."""
+    if not config.transcription_configured():
+        raise LLMProviderError("Audio transcription is not configured. Set the backend transcription model, provider URL, and key.")
+    settings = _primary()
+    try:
+        async with httpx.AsyncClient(timeout=config.LLM_TIMEOUT_SECONDS, transport=_transport) as client:
+            response = await client.post(
+                f"{settings.base_url}/audio/transcriptions",
+                headers={"Authorization": f"Bearer {settings.api_key}", "Accept": "application/json"},
+                data={"model": config.TRANSCRIPTION_MODEL},
+                files={"file": (Path(filename).name, content, media_type)},
+            )
+    except httpx.TimeoutException as error:
+        raise LLMProviderError("The transcription provider timed out.") from error
+    except httpx.RequestError as error:
+        raise LLMProviderError("The transcription provider could not be reached.") from error
+    if not response.is_success:
+        raise LLMProviderError(f"The transcription provider returned HTTP {response.status_code}.")
+    try:
+        payload = response.json()
+    except ValueError as error:
+        raise LLMProviderError("The transcription provider returned invalid JSON.") from error
+    text = payload.get("text") if isinstance(payload, dict) else None
+    if not isinstance(text, str) or not text.strip():
+        raise LLMProviderError("The transcription provider returned no transcript.")
+    return text, settings.name, config.TRANSCRIPTION_MODEL

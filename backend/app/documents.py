@@ -84,6 +84,21 @@ def extract_document(filename: str, content: bytes) -> ExtractedDocument:
                     page_text = page.get_text("text")
                     for paragraph_number, paragraph in enumerate(re.split(r"\n\s*\n", page_text), start=1):
                         paragraphs.append((f"Page {page_number}, paragraph {paragraph_number}", paragraph))
+                if not any(re.sub(r"\s+", " ", text).strip() for _, text in paragraphs):
+                    from .evidence_processing import local_ocr, ocr_configured
+
+                    if ocr_configured():
+                        ocr_paragraphs: list[tuple[str, str]] = []
+                        for page_number, page in enumerate(pdf, start=1):
+                            pixmap = page.get_pixmap(dpi=200)
+                            try:
+                                ocr_text = local_ocr(pixmap.tobytes("png"))
+                            except ExtractionError:
+                                continue
+                            for paragraph_number, paragraph in enumerate(re.split(r"\n\s*\n", ocr_text), start=1):
+                                ocr_paragraphs.append((f"Page {page_number} (OCR), paragraph {paragraph_number}", paragraph))
+                        if ocr_paragraphs:
+                            paragraphs = ocr_paragraphs
         except ImportError as error:
             raise ExtractionError("PDF extraction is unavailable. Install the backend requirements and retry.") from error
         except Exception as error:

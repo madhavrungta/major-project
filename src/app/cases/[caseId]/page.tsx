@@ -6,8 +6,12 @@ import { FormEvent, ReactNode, Suspense, useEffect, useState } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 
 import { useWorkspaceAccess, WorkspaceFooter, WorkspaceHeader, WorkspaceNotice } from "@/components/workspace-shell";
-import { apiRequest } from "@/lib/api";
-import { AnalysisPoint, CASE_TABS, CaseAnalysis, CaseDetail, CaseTab, DocumentSummary, formatBytes, formatDate, isCaseTab, LegalSearchResponse, ModelRunSummary, ResearchDocumentSummary, statusClass, VerificationResult } from "@/lib/prooftrail-types";
+import { apiDownload, apiRequest } from "@/lib/api";
+import { AnalysisPoint, CASE_TABS, CaseAnalysis, CaseDetail, CaseTab, DocumentSummary, EvidenceContextReview, EvidenceSummary, formatBytes, formatDate, isCaseTab, LegalSearchResponse, ModelRunSummary, ResearchDocumentSummary, statusClass, TimelineEvent, VerificationResult } from "@/lib/prooftrail-types";
+
+type TimelineRevision = { id: string; changed_at: string; before_snapshot: Record<string, unknown>; after_snapshot: Record<string, unknown> };
+type EvidenceCustodyEntry = { id: string; action: string; detail: Record<string, unknown>; occurred_at: string };
+type EvidenceAnalysisEntry = { id: string; created_at: string; metadata: Record<string, unknown>; findings: unknown };
 
 export default function CasePage() {
   return <Suspense fallback={<main className="app-shell"><div className="loading-panel"><span className="spinner" /> Opening case…</div></main>}><CaseWorkspace /></Suspense>;
@@ -110,7 +114,12 @@ function CaseWorkspace() {
       await apiRequest(`/cases/${caseId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title: values.get("title"), facts: values.get("facts") }),
+        body: JSON.stringify({
+          title: values.get("title"), facts: values.get("facts"), court: values.get("court") || null,
+          case_number: values.get("case_number") || null, parties: splitList(values.get("parties")),
+          jurisdiction: values.get("jurisdiction") || null, filing_date: values.get("filing_date") || null,
+          case_stage: values.get("case_stage") || null, external_references: splitList(values.get("external_references")),
+        }),
       });
       await reloadCase();
       setEditing(false);
@@ -272,13 +281,22 @@ function CaseWorkspace() {
         <>
           <div className="case-breadcrumb"><Link href="/">All cases</Link><span aria-hidden="true">/</span><span>{caseDetail.title}</span></div>
           <header className="case-header">
-            <div className="case-header-main"><p className="eyebrow">CASE WORKSPACE <span>·</span> OPENED {formatDate(caseDetail.created_at).toUpperCase()}</p><h1>{caseDetail.title}</h1><p className="case-header-subtitle">{caseDetail.facts.trim() || "A private workspace for source documents and legal research."}</p></div>
+            <div className="case-header-main"><p className="eyebrow">CASE WORKSPACE <span>·</span> OPENED {formatDate(caseDetail.created_at).toUpperCase()}</p><h1>{caseDetail.title}</h1><p className="case-header-subtitle">{caseDetail.facts.trim() || "A private workspace for source documents and legal research."}</p><p className="case-header-subtitle case-metadata-line">{[caseDetail.court, caseDetail.case_number, caseDetail.jurisdiction, caseDetail.case_stage].filter(Boolean).join(" · ")}</p></div>
             <div className="case-actions"><span className="case-code">CASE / {caseDetail.id.slice(0, 8).toUpperCase()}</span><button className="text-button" type="button" onClick={() => setEditing((value) => !value)}>{editing ? "Cancel edit" : "Edit case"}</button><button className="text-button danger-link" type="button" onClick={() => void deleteCase()} disabled={working}>Delete</button></div>
           </header>
           {editing && (
             <form className="edit-case-form form-stack" onSubmit={saveCase}>
               <label htmlFor="edit-case-title">Case name</label><input id="edit-case-title" name="title" minLength={2} maxLength={160} defaultValue={caseDetail.title} required />
               <label htmlFor="edit-case-facts">Facts or research question</label><textarea id="edit-case-facts" name="facts" rows={4} maxLength={10000} defaultValue={caseDetail.facts} />
+              <div className="case-metadata-grid">
+                <label>Court<input name="court" maxLength={200} defaultValue={caseDetail.court ?? ""} /></label>
+                <label>Case number<input name="case_number" maxLength={120} defaultValue={caseDetail.case_number ?? ""} /></label>
+                <label>Jurisdiction<input name="jurisdiction" maxLength={200} defaultValue={caseDetail.jurisdiction ?? ""} /></label>
+                <label>Filing date<input name="filing_date" type="date" defaultValue={caseDetail.filing_date ?? ""} /></label>
+                <label>Current stage<input name="case_stage" maxLength={200} defaultValue={caseDetail.case_stage ?? ""} /></label>
+                <label>Parties <small>Separate names with commas or new lines.</small><textarea name="parties" rows={2} defaultValue={caseDetail.parties.join(", ")} /></label>
+                <label className="metadata-wide">External case references <small>URLs, one per line.</small><textarea name="external_references" rows={2} defaultValue={caseDetail.external_references.join("\n")} /></label>
+              </div>
               <div className="inline-actions"><button className="button button-dark" type="submit" disabled={working}>{working ? "Saving…" : "Save changes"}</button></div>
             </form>
           )}
@@ -293,7 +311,9 @@ function CaseWorkspace() {
 
           <section className="case-panel" aria-labelledby="active-panel-title">
             {selectedTab === "overview" && <OverviewPanel detail={caseDetail} caseId={caseId} />}
+            {selectedTab === "timeline" && <TimelinePanel caseId={caseId} />}
             {selectedTab === "documents" && <DocumentsPanel detail={caseDetail} mode={mode} working={working} documentText={documentText} loadingDocumentId={loadingDocumentId} onUpload={uploadDocument} onToggleDocument={toggleDocument} />}
+            {selectedTab === "evidence" && <EvidencePanel caseId={caseId} mode={mode} ocrConfigured={access.health?.ocr_configured ?? false} />}
             {selectedTab === "judgments" && <JudgmentsPanel detail={caseDetail} mode={mode} configured={access.health?.legal_source_connectors.includes("Indian Kanoon") ?? false} semanticConfigured={access.health?.semantic_retrieval_configured ?? false} query={legalQuery} results={legalResults} searching={searching} library={researchLibrary} loadingLibrary={loadingLibrary} embeddingOnIngest={embeddingOnIngest} ingestingId={ingestingId} legalMessage={legalMessage} onEmbeddingChange={setEmbeddingOnIngest} onIngest={ingestJudgment} onQuery={setLegalQuery} onSearch={searchJudgments} />}
             {selectedTab === "analysis" && <AnalysisPanel detail={caseDetail} configured={access.health?.ai_provider_configured ?? false} semanticConfigured={access.health?.semantic_retrieval_configured ?? false} working={analysisWorking} result={analysis} usage={modelRuns} onSubmit={analyzeScenario} />}
             {selectedTab === "verify" && <VerifyPanel detail={caseDetail} working={working} lastReview={lastReview} onSubmit={submitClaim} />}
@@ -312,11 +332,325 @@ function PanelHeading({ eyebrow, title, description, aside, id = "active-panel-t
   return <div className="panel-heading"><div><p className="eyebrow">{eyebrow}</p><h2 id={id}>{title}</h2><p>{description}</p></div>{aside}</div>;
 }
 
+function TimelinePanel({ caseId }: { caseId: string }) {
+  const [events, setEvents] = useState<TimelineEvent[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [working, setWorking] = useState(false);
+  const [error, setError] = useState("");
+  const [editingId, setEditingId] = useState("");
+  const [revisions, setRevisions] = useState<Record<string, TimelineRevision[]>>({});
+
+  async function reload() {
+    setEvents(await apiRequest<TimelineEvent[]>(`/cases/${caseId}/timeline`));
+  }
+  useEffect(() => {
+    let active = true;
+    void apiRequest<TimelineEvent[]>(`/cases/${caseId}/timeline`).then((items) => { if (active) setEvents(items); }).catch((loadError: unknown) => {
+      if (active) setError(loadError instanceof Error ? loadError.message : "Timeline events could not be loaded.");
+    }).finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [caseId]);
+
+  async function addEvent(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const values = new FormData(form);
+    setWorking(true);
+    setError("");
+    try {
+      const reminder = String(values.get("reminder_at") ?? "");
+      await apiRequest<TimelineEvent>(`/cases/${caseId}/timeline`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          event_date: values.get("event_date"), title: values.get("title"), description: values.get("description"),
+          source_type: "manual", source_label: values.get("source_label") || "Advocate entry",
+          source_url: values.get("source_url") || null, reminder_at: reminder ? new Date(reminder).toISOString() : null,
+        }),
+      });
+      form.reset();
+      await reload();
+    } catch (createError) {
+      setError(createError instanceof Error ? createError.message : "Timeline event could not be saved.");
+    } finally { setWorking(false); }
+  }
+
+  async function correctEvent(event: FormEvent<HTMLFormElement>, item: TimelineEvent) {
+    event.preventDefault();
+    const values = new FormData(event.currentTarget);
+    setWorking(true);
+    setError("");
+    try {
+      const reminder = String(values.get("reminder_at") ?? "");
+      await apiRequest<TimelineEvent>(`/cases/${caseId}/timeline/${item.id}`, {
+        method: "PATCH", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          event_date: values.get("event_date"), title: values.get("title"), description: values.get("description"),
+          source_label: values.get("source_label") || null, source_url: values.get("source_url") || null,
+          reminder_at: reminder ? new Date(reminder).toISOString() : null,
+        }),
+      });
+      setEditingId("");
+      await reload();
+      if (revisions[item.id]) {
+        const updatedRevisions = await apiRequest<TimelineRevision[]>(`/cases/${caseId}/timeline/${item.id}/revisions`);
+        setRevisions((current) => ({ ...current, [item.id]: updatedRevisions }));
+      }
+    } catch (saveError) {
+      setError(saveError instanceof Error ? saveError.message : "Timeline correction could not be saved.");
+    } finally { setWorking(false); }
+  }
+
+  async function completeReminder(item: TimelineEvent) {
+    try {
+      await apiRequest(`/cases/${caseId}/timeline/${item.id}`, {
+        method: "PATCH", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reminder_completed_at: new Date().toISOString() }),
+      });
+      await reload();
+    } catch (updateError) { setError(updateError instanceof Error ? updateError.message : "Reminder status could not be updated."); }
+  }
+
+  async function showRevisions(item: TimelineEvent) {
+    if (revisions[item.id]) { setRevisions((current) => { const next = { ...current }; delete next[item.id]; return next; }); return; }
+    try {
+      const rows = await apiRequest<TimelineRevision[]>(`/cases/${caseId}/timeline/${item.id}/revisions`);
+      setRevisions((current) => ({ ...current, [item.id]: rows }));
+    } catch (revisionError) { setError(revisionError instanceof Error ? revisionError.message : "Timeline correction history could not be loaded."); }
+  }
+
+  return <>
+    <PanelHeading eyebrow="COURT ACTIVITY" title="Case timeline" description="Record hearings and case milestones. Events entered manually are labeled as advocate-supplied; external events require a source link." aside={<span className="method-chip">MANUAL SOURCES</span>} />
+    <form className="form-stack timeline-form" onSubmit={addEvent}>
+      <h3>Add a timeline event</h3>
+      <div className="case-metadata-grid">
+        <label>Event date<input name="event_date" type="date" required /></label>
+        <label>Title<input name="title" maxLength={200} required placeholder="e.g. Next hearing" /></label>
+        <label>Source label<input name="source_label" maxLength={300} placeholder="Court order, advocate note…" /></label>
+        <label>Source URL<input name="source_url" type="url" maxLength={2000} placeholder="Optional link to the source" /></label>
+        <label>Reminder<input name="reminder_at" type="datetime-local" /></label>
+        <label className="metadata-wide">Description<textarea name="description" rows={3} maxLength={10000} placeholder="Add the event detail or note." /></label>
+      </div>
+      <div className="inline-actions"><button className="button button-dark" type="submit" disabled={working}>{working ? "Saving…" : "Add event"}</button></div>
+    </form>
+    {error && <p className="auth-error" role="alert">{error}</p>}
+    {loading ? <p className="empty-inline">Loading timeline…</p> : events.length === 0 ? <div className="inline-empty">No court events yet. Add a hearing date or case milestone above.</div> : <div className="timeline-list">
+      {events.map((item) => <article className="timeline-item" key={item.id}>
+        {editingId === item.id ? <form className="form-stack" onSubmit={(event) => void correctEvent(event, item)}>
+          <div className="case-metadata-grid">
+            <label>Event date<input name="event_date" type="date" defaultValue={item.event_date.slice(0, 10)} required /></label>
+            <label>Title<input name="title" maxLength={200} defaultValue={item.title} required /></label>
+            <label>Source label<input name="source_label" maxLength={300} defaultValue={item.source_label ?? ""} /></label>
+            <label>Source URL<input name="source_url" type="url" maxLength={2000} defaultValue={item.source_url ?? ""} /></label>
+            <label>Reminder<input name="reminder_at" type="datetime-local" defaultValue={toLocalDateTimeInput(item.reminder_at)} /></label>
+            <label className="metadata-wide">Description<textarea name="description" rows={3} maxLength={10000} defaultValue={item.description} /></label>
+          </div>
+          <div className="inline-actions"><button className="button button-outline" type="button" onClick={() => setEditingId("")}>Cancel</button><button className="button button-dark" disabled={working}>Save correction</button></div>
+        </form> : <>
+          <div className="timeline-item-date"><strong>{formatDate(item.event_date)}</strong><span>{item.source_type === "manual" ? "Advocate supplied" : item.source_type}</span></div>
+          <div className="timeline-item-content"><h3>{item.title}</h3>{item.description && <p>{item.description}</p>}
+            {(item.source_label || item.source_url) && <p className="timeline-source">{item.source_label || "Source"}{item.source_url && <> · <a href={item.source_url} target="_blank" rel="noreferrer">Open link ↗</a></>}</p>}
+            {item.reminder_at && <p className={`timeline-reminder ${item.reminder_completed_at ? "is-complete" : ""}`}>Reminder {item.reminder_completed_at ? "completed" : "due"}: {new Date(item.reminder_at).toLocaleString("en-IN")}{!item.reminder_completed_at && <button className="text-button" type="button" onClick={() => void completeReminder(item)}>Mark done</button>}</p>}
+            <div className="inline-actions timeline-actions"><button className="text-button" type="button" onClick={() => setEditingId(item.id)}>Correct event</button><button className="text-button" type="button" onClick={() => void showRevisions(item)}>Correction history</button></div>
+            {revisions[item.id]?.map((revision) => <details className="timeline-revision" key={revision.id}><summary>Changed {new Date(revision.changed_at).toLocaleString("en-IN")}</summary><pre>{JSON.stringify({ before: revision.before_snapshot, after: revision.after_snapshot }, null, 2)}</pre></details>)}
+          </div>
+        </>}
+      </article>)}
+    </div>}
+    <p className="privacy-note">Reminder dates are stored in the case timeline; ProofTrail does not send push notifications or retrieve a court docket feed. Check official court sources for current events.</p>
+  </>;
+}
+
+function EvidencePanel({ caseId, mode, ocrConfigured }: { caseId: string; mode: "local-development" | "supabase"; ocrConfigured: boolean }) {
+  const [items, setItems] = useState<EvidenceSummary[]>([]);
+  const [workingId, setWorkingId] = useState("");
+  const [error, setError] = useState("");
+  const [review, setReview] = useState<EvidenceContextReview | null>(null);
+  const [selectedText, setSelectedText] = useState("");
+  const [custody, setCustody] = useState<Record<string, EvidenceCustodyEntry[]>>({});
+  const [analysisHistory, setAnalysisHistory] = useState<Record<string, EvidenceAnalysisEntry[]>>({});
+
+  async function reload() { setItems(await apiRequest<EvidenceSummary[]>(`/cases/${caseId}/evidence`)); }
+  useEffect(() => {
+    let active = true;
+    void apiRequest<EvidenceSummary[]>(`/cases/${caseId}/evidence`).then((rows) => { if (active) setItems(rows); }).catch((loadError: unknown) => {
+      if (active) setError(loadError instanceof Error ? loadError.message : "Evidence could not be loaded.");
+    });
+    return () => { active = false; };
+  }, [caseId]);
+
+  async function upload(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    setWorkingId("upload");
+    setError("");
+    try {
+      await apiRequest<EvidenceSummary>(`/cases/${caseId}/evidence`, { method: "POST", body: new FormData(form) });
+      form.reset();
+      await reload();
+    } catch (uploadError) { setError(uploadError instanceof Error ? uploadError.message : "Evidence upload failed."); }
+    finally { setWorkingId(""); }
+  }
+
+  async function extract(item: EvidenceSummary) {
+    const kind = String(item.metadata.media_kind ?? "");
+    const external = kind === "audio" || kind === "video";
+    if (external && !window.confirm("This audio/video file will be sent to the transcription provider configured by the project owner. It may contain sensitive case information and may incur provider charges. Continue?")) return;
+    setWorkingId(item.id);
+    setError("");
+    try {
+      const updated = await apiRequest<EvidenceSummary>(`/cases/${caseId}/evidence/${item.id}/extract`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ consent_to_external_processing: external }),
+      });
+      setItems((current) => current.map((row) => row.id === updated.id ? updated : row));
+      if (custody[item.id]) {
+        const rows = await apiRequest<EvidenceCustodyEntry[]>(`/cases/${caseId}/evidence/${item.id}/custody`);
+        setCustody((current) => ({ ...current, [item.id]: rows }));
+      }
+    } catch (extractError) { setError(extractError instanceof Error ? extractError.message : "Evidence text extraction failed."); }
+    finally { setWorkingId(""); }
+  }
+
+  async function openText(item: EvidenceSummary) {
+    setWorkingId(item.id);
+    try {
+      const full = await apiRequest<EvidenceSummary>(`/cases/${caseId}/evidence/${item.id}`);
+      setSelectedText((current) => current && current.startsWith(`${item.id}\n`) ? "" : `${item.id}\n${full.extracted_text ?? "No extracted text is saved."}`);
+      setItems((current) => current.map((row) => row.id === item.id ? full : row));
+    } catch (openError) { setError(openError instanceof Error ? openError.message : "Evidence text could not be opened."); }
+    finally { setWorkingId(""); }
+  }
+
+  async function downloadOriginal(item: EvidenceSummary) {
+    setWorkingId(item.id);
+    try {
+      const blob = await apiDownload(`/cases/${caseId}/evidence/${item.id}/download`);
+      const objectUrl = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = objectUrl;
+      anchor.download = item.original_filename;
+      anchor.click();
+      URL.revokeObjectURL(objectUrl);
+      const rows = await apiRequest<EvidenceCustodyEntry[]>(`/cases/${caseId}/evidence/${item.id}/custody`);
+      setCustody((current) => ({ ...current, [item.id]: rows }));
+    } catch (downloadError) { setError(downloadError instanceof Error ? downloadError.message : "Original evidence could not be downloaded."); }
+    finally { setWorkingId(""); }
+  }
+
+  async function contextualReview(item: EvidenceSummary) {
+    if (!window.confirm("This sends this case description and the evidence's extracted text to the configured LLM provider for contextual comparison. Continue?")) return;
+    setWorkingId(item.id);
+    setError("");
+    setReview(null);
+    try {
+      const result = await apiRequest<EvidenceContextReview>(`/cases/${caseId}/evidence/${item.id}/contextual-review`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ consent_to_external_processing: true }),
+      });
+      setReview(result);
+      if (custody[item.id]) {
+        const rows = await apiRequest<EvidenceCustodyEntry[]>(`/cases/${caseId}/evidence/${item.id}/custody`);
+        setCustody((current) => ({ ...current, [item.id]: rows }));
+      }
+      if (analysisHistory[item.id]) {
+        const historyRows = await apiRequest<EvidenceAnalysisEntry[]>(`/cases/${caseId}/evidence/${item.id}/analyses`);
+        setAnalysisHistory((current) => ({ ...current, [item.id]: historyRows }));
+      }
+    } catch (reviewError) { setError(reviewError instanceof Error ? reviewError.message : "Contextual evidence review failed."); }
+    finally { setWorkingId(""); }
+  }
+
+  async function loadCustody(item: EvidenceSummary) {
+    if (custody[item.id]) { setCustody((current) => { const next = { ...current }; delete next[item.id]; return next; }); return; }
+    try {
+      const rows = await apiRequest<EvidenceCustodyEntry[]>(`/cases/${caseId}/evidence/${item.id}/custody`);
+      setCustody((current) => ({ ...current, [item.id]: rows }));
+    } catch (custodyError) { setError(custodyError instanceof Error ? custodyError.message : "Evidence custody history could not be loaded."); }
+  }
+
+  async function loadAnalysisHistory(item: EvidenceSummary) {
+    if (analysisHistory[item.id]) { setAnalysisHistory((current) => { const next = { ...current }; delete next[item.id]; return next; }); return; }
+    try {
+      const rows = await apiRequest<EvidenceAnalysisEntry[]>(`/cases/${caseId}/evidence/${item.id}/analyses`);
+      setAnalysisHistory((current) => ({ ...current, [item.id]: rows }));
+    } catch (historyError) { setError(historyError instanceof Error ? historyError.message : "Evidence analysis history could not be loaded."); }
+  }
+
+  return <>
+    <PanelHeading eyebrow="EVIDENCE INTAKE" title="Media and forensic triage" description="Preserve the original upload, record its SHA-256 hash and custody events, then extract readable text where a local or configured provider supports it." aside={<span className="method-chip">{ocrConfigured ? "LOCAL OCR READY" : "OCR UNAVAILABLE"}</span>} />
+    <div className="provider-cost-note"><strong>Authenticity status: not assessed</strong><span>ProofTrail has no validated AI-generation detector or cryptographic C2PA verifier configured. Metadata and OCR/transcripts are signals with limits; they cannot prove that media is real or AI-generated.</span></div>
+    <p className="privacy-note">{mode === "supabase" ? "Original evidence is stored in the private Supabase bucket." : "Original evidence is stored under .data/uploads on this machine."} Files are SHA-256 hashed at intake and added to the custody log. Images use local Tesseract OCR when installed. Audio/video is sent to the configured transcription provider only after confirmation.</p>
+    <form className="upload-form" onSubmit={upload}>
+      <label className="file-picker"><span className="upload-symbol" aria-hidden="true">↑</span><span><strong>Choose evidence</strong><small>JPG, PNG, WEBP, HEIC, WAV, MP3, M4A, MP4, or MOV · up to 15 MB</small></span><input name="file" type="file" accept=".jpg,.jpeg,.png,.webp,.heic,.wav,.mp3,.m4a,.mp4,.mov" required /></label>
+      <button className="button button-dark" type="submit" disabled={workingId === "upload"}>{workingId === "upload" ? "Uploading…" : "Upload evidence"}</button>
+    </form>
+    {error && <div className="alert" role="alert">{error}</div>}
+    {items.length === 0 ? <div className="inline-empty">No evidence has been added to this case.</div> : <div className="evidence-list">{items.map((item) => {
+      const metadata = item.metadata as { media_kind?: string; content_credentials_marker_detected?: boolean; image?: { width?: number; height?: number; exif?: Record<string, string> }; ai_generation_assessment?: { status?: string } };
+      const chosenText = selectedText.startsWith(`${item.id}\n`) ? selectedText.slice(item.id.length + 1) : "";
+      return <article className="evidence-row" key={item.id}>
+        <div className="document-info"><strong>{item.original_filename}</strong><span>{metadata.media_kind ?? item.media_type} · {formatBytes(item.file_size)} · SHA-256 {item.sha256}</span>
+          {metadata.image?.width && <span>{metadata.image.width} × {metadata.image.height} px</span>}
+          <span>AI-generation assessment: not assessed · C2PA verification: not available{metadata.content_credentials_marker_detected ? " · marker detected, signature not verified" : ""}</span>
+          {item.metadata.extraction_method !== undefined && <span>Text extraction method: {String(item.metadata.extraction_method)}</span>}
+        </div>
+        <div className="inline-actions evidence-actions">
+          <button className="text-button" type="button" disabled={workingId === item.id} onClick={() => void downloadOriginal(item)}>Download original</button>
+          <button className="text-button" type="button" disabled={workingId === item.id} onClick={() => void extract(item)}>{workingId === item.id ? "Processing…" : item.extraction_status === "extracted" ? "Extract again" : metadata.media_kind === "image" ? "Run local OCR" : "Transcribe with consent"}</button>
+          {item.extraction_status === "extracted" && <button className="text-button" type="button" onClick={() => void openText(item)}>View extracted text</button>}
+          {item.extraction_status === "extracted" && <button className="text-button" type="button" disabled={workingId === item.id} onClick={() => void contextualReview(item)}>Compare with case description</button>}
+          <button className="text-button" type="button" onClick={() => void loadCustody(item)}>Custody log</button>
+          <button className="text-button" type="button" onClick={() => void loadAnalysisHistory(item)}>Review history</button>
+        </div>
+        {chosenText && <pre className="document-preview">{chosenText}</pre>}
+        {custody[item.id]?.map((entry) => <p className="custody-entry" key={entry.id}>{entry.action} · {new Date(entry.occurred_at).toLocaleString("en-IN")} {entry.detail.sha256 ? `· ${String(entry.detail.sha256)}` : ""}</p>)}
+        {analysisHistory[item.id]?.map((entry) => <details className="timeline-revision evidence-review-history" key={entry.id}><summary>Review saved {new Date(entry.created_at).toLocaleString("en-IN")} · {String(entry.metadata.model ?? "model")}</summary><pre>{JSON.stringify(entry.findings, null, 2)}</pre></details>)}
+      </article>;
+    })}</div>}
+    {review && <section className="analysis-result" aria-live="polite">
+      <div className="analysis-result-header"><span className="form-kicker">{review.provider} · {review.model}</span><h3>Preliminary evidence/context comparison</h3><p>{review.summary}</p><SourceLabels sourceIds={review.summary_source_ids} sources={review.source_passages} /></div>
+      {[...[{ title: "Details that appear consistent", items: review.matched_details }, { title: "Conflicting or unclear details", items: review.conflicting_or_unclear_details }]].map((section) => section.items.length > 0 && <section className="analysis-section" key={section.title}><h4>{section.title}</h4>{section.items.map((entry, index) => <article className="analysis-point" key={index}><p>{entry.text}</p><SourceLabels sourceIds={entry.source_ids} sources={review.source_passages} /></article>)}</section>)}
+      {review.missing_context.length > 0 && <section className="analysis-section"><h4>Context to check</h4><ul>{review.missing_context.map((line, index) => <li key={index}>{line}</li>)}</ul></section>}
+      {review.next_steps.length > 0 && <section className="analysis-section"><h4>Possible investigative questions</h4><ul>{review.next_steps.map((line, index) => <li key={index}>{line}</li>)}</ul></section>}
+      {review.limitations.length > 0 && <section className="analysis-limitations"><h4>Limitations</h4><ul>{review.limitations.map((line, index) => <li key={index}>{line}</li>)}</ul></section>}
+    </section>}
+  </>;
+}
+
+function splitList(value: FormDataEntryValue | null): string[] {
+  return String(value ?? "").split(/[\n,]+/).map((item) => item.trim()).filter(Boolean).slice(0, 20);
+}
+
+function toLocalDateTimeInput(value: string | null): string {
+  if (!value) return "";
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return "";
+  const pad = (part: number) => String(part).padStart(2, "0");
+  return `${parsed.getFullYear()}-${pad(parsed.getMonth() + 1)}-${pad(parsed.getDate())}T${pad(parsed.getHours())}:${pad(parsed.getMinutes())}`;
+}
+
 function OverviewPanel({ detail, caseId }: { detail: CaseDetail; caseId: string }) {
   const latest = [...detail.verification_results].sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState("");
+  async function exportAudit() {
+    setExporting(true);
+    setExportError("");
+    try {
+      const blob = await apiDownload(`/cases/${caseId}/audit-export`);
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = `prooftrail-case-${caseId.slice(0, 8)}-audit.json`;
+      anchor.click();
+      URL.revokeObjectURL(url);
+    } catch (error) { setExportError(error instanceof Error ? error.message : "The audit manifest could not be downloaded."); }
+    finally { setExporting(false); }
+  }
   return (
     <>
-      <PanelHeading eyebrow="CASE OVERVIEW" title="A clear view of the work." description="Case notes, source material, and review activity are kept together here." />
+      <PanelHeading eyebrow="CASE OVERVIEW" title="A clear view of the work." description="Case notes, source material, and review activity are kept together here." aside={<button className="button button-outline" type="button" onClick={() => void exportAudit()} disabled={exporting}>{exporting ? "Preparing export…" : "Download audit"}</button>} />
+      {exportError && <p className="auth-error" role="alert">{exportError}</p>}
       {detail.facts.trim() ? <section className="facts-card"><span className="section-index">01</span><div><span className="form-kicker">FACTS / RESEARCH QUESTION</span><p>{detail.facts}</p></div></section> : <div className="inline-empty">Add a short case description with <strong>Edit case</strong> to keep the important context close.</div>}
       <div className="overview-stats">
         <Link href={`/cases/${caseId}?tab=documents`} className="stat-card"><span className="stat-label">SOURCE DOCUMENTS</span><strong>{detail.documents.length}</strong><span>{detail.documents.length === 1 ? "document" : "documents"} attached <span aria-hidden="true">↗</span></span></Link>

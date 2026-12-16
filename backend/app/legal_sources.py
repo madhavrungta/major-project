@@ -214,11 +214,22 @@ async def _get_json(url: str, params: dict[str, str]) -> dict[str, object]:
     except httpx.RequestError as error:
         raise HTTPException(status_code=503, detail="Indian Kanoon could not be reached.") from error
     if response.status_code in {401, 403}:
-        raise HTTPException(status_code=502, detail="Indian Kanoon rejected the configured API token.")
+        raise HTTPException(
+            status_code=502,
+            detail=f"Indian Kanoon denied this request (HTTP {response.status_code}). Check the token and account access.",
+        )
+    if response.status_code == 402:
+        raise HTTPException(
+            status_code=502,
+            detail="Indian Kanoon returned HTTP 402. Check whether this account needs payment, credits, or an API-plan change.",
+        )
     if response.status_code == 429:
         raise HTTPException(status_code=503, detail="Indian Kanoon rate-limited this request. Try again later.")
     if not response.is_success:
-        raise HTTPException(status_code=502, detail="Indian Kanoon returned an unexpected response.")
+        raise HTTPException(
+            status_code=502,
+            detail=f"Indian Kanoon returned HTTP {response.status_code}. Check its API status and account access.",
+        )
     if len(response.content) > _MAX_DOCUMENT_BYTES:
         raise HTTPException(status_code=413, detail="The returned judgment exceeds the 5 MB ingestion limit.")
     try:

@@ -7,6 +7,9 @@ export type Health = {
   legal_source_connectors: string[];
   ai_provider_configured: boolean;
   semantic_retrieval_configured: boolean;
+  public_research_available: boolean;
+  ocr_configured?: boolean;
+  transcription_configured: boolean;
 };
 
 export type VerificationStatus = "Supported" | "Partially Supported" | "Unsupported" | "Contradicted" | "Unable to Verify";
@@ -19,6 +22,70 @@ export type CaseSummary = {
   updated_at: string;
   documents_count: number;
   results_count: number;
+  court: string | null;
+  case_number: string | null;
+  parties: string[];
+  jurisdiction: string | null;
+  filing_date: string | null;
+  case_stage: string | null;
+  external_references: string[];
+};
+
+export type TimelineEvent = {
+  id: string;
+  case_id: string;
+  event_date: string;
+  title: string;
+  description: string;
+  source_type: "manual" | "official" | "provider";
+  source_url: string | null;
+  source_label: string | null;
+  observed_at: string;
+  reminder_at: string | null;
+  reminder_completed_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type EvidenceSummary = {
+  id: string;
+  case_id: string;
+  original_filename: string;
+  media_type: string;
+  file_size: number;
+  sha256: string;
+  metadata: Record<string, unknown>;
+  extraction_status: "not_supported" | "pending" | "extracted" | "failed";
+  extracted_text: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type EvidenceContextReview = {
+  summary: string;
+  summary_source_ids: string[];
+  matched_details: { text: string; source_ids: string[] }[];
+  conflicting_or_unclear_details: { text: string; source_ids: string[] }[];
+  missing_context: string[];
+  next_steps: string[];
+  source_passages: ResearchPassage[];
+  limitations: string[];
+  provider: string;
+  model: string;
+  prompt_version: string;
+};
+
+export type PublicResearchResponse = {
+  available: boolean;
+  query: string;
+  findings: { text: string; citations: { source_id: string; title: string; reference: string; excerpt: string; source_url: string }[] }[];
+  limitations: string[];
+  provider: string | null;
+  model: string | null;
+  daily_limit: number;
+  remaining_today: number | null;
+  reserved_cost_usd: number | null;
+  message: string;
 };
 
 export type DocumentSummary = {
@@ -140,7 +207,9 @@ export type ModelRunSummary = {
 
 export const CASE_TABS = [
   { id: "overview", label: "Overview", description: "Case summary" },
+  { id: "timeline", label: "Timeline", description: "Court events and reminders" },
   { id: "documents", label: "Documents", description: "Uploaded sources" },
+  { id: "evidence", label: "Evidence", description: "Media intake and review" },
   { id: "judgments", label: "Find judgments", description: "External research" },
   { id: "analysis", label: "Legal analysis", description: "Grounded reasoning" },
   { id: "verify", label: "Verify claim", description: "Source comparison" },

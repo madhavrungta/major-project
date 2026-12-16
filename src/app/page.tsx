@@ -59,7 +59,11 @@ export default function HomePage() {
       const created = await apiRequest<CaseSummary>("/cases", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title: values.get("title"), facts: values.get("facts") }),
+        body: JSON.stringify({
+          title: values.get("title"), facts: values.get("facts"), court: values.get("court") || null,
+          case_number: values.get("case_number") || null, jurisdiction: values.get("jurisdiction") || null,
+          filing_date: values.get("filing_date") || null,
+        }),
       });
       setDialogOpen(false);
       router.push(`/cases/${created.id}?tab=overview`);
@@ -128,6 +132,12 @@ export default function HomePage() {
           <input id="case-title" name="title" minLength={2} maxLength={160} placeholder="e.g. Contract review" required autoFocus />
           <label htmlFor="case-facts">Facts or research question <span>Optional</span></label>
           <textarea id="case-facts" name="facts" rows={4} maxLength={10000} placeholder="Record the facts provided or the question to research." />
+          <div className="case-metadata-grid create-case-metadata">
+            <label>Court<input name="court" maxLength={200} placeholder="e.g. High Court of Delhi" /></label>
+            <label>Case number<input name="case_number" maxLength={120} placeholder="Optional" /></label>
+            <label>Jurisdiction<input name="jurisdiction" maxLength={200} placeholder="Optional" /></label>
+            <label>Filing date<input name="filing_date" type="date" /></label>
+          </div>
           {error && <p className="auth-error" role="alert">{error}</p>}
           <div className="modal-actions"><button className="button button-outline" type="button" onClick={() => setDialogOpen(false)}>Cancel</button><button className="button button-dark" type="submit" disabled={working}>{working ? "Creating…" : "Create case"}<span aria-hidden="true">↗</span></button></div>
         </form>

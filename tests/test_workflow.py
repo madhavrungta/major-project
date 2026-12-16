@@ -5,6 +5,7 @@ from io import BytesIO
 
 import httpx
 import pymupdf
+import pytest
 from docx import Document
 from fastapi.testclient import TestClient
 
@@ -13,6 +14,12 @@ from backend.app import config
 from backend.app import legal_sources
 from backend.app import storage
 from backend.app import supabase_gateway
+
+
+@pytest.fixture(autouse=True)
+def _default_local_mode(monkeypatch):
+    monkeypatch.setattr(config, "APP_ENV", "development")
+    monkeypatch.setattr(config, "STORAGE_MODE", "local-development")
 
 
 def test_case_upload_and_verification_flow(tmp_path, monkeypatch):
@@ -138,6 +145,22 @@ def test_external_legal_search_fetches_and_sanitizes_results(monkeypatch):
     assert "<script>" not in result["snippet"]
     assert "alert(1)" not in result["snippet"]
     assert result["url"] == "https://indiankanoon.org/doc/123456/"
+
+
+def test_external_legal_search_reports_provider_payment_status(monkeypatch):
+    monkeypatch.setattr(config, "INDIANKANOON_API_TOKEN", "server-only-test-token")
+
+    def respond(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(402, text="Payment Required")
+
+    monkeypatch.setattr(legal_sources, "_transport", httpx.MockTransport(respond))
+    client = TestClient(app)
+
+    response = client.get("/api/legal/search", params={"query": "defamation"})
+
+    assert response.status_code == 502
+    assert "HTTP 402" in response.json()["detail"]
+    assert "payment" in response.json()["detail"].lower()
 
 
 def test_upload_rejects_unsupported_extension(tmp_path, monkeypatch):
